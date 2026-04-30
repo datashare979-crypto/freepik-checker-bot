@@ -1,0 +1,17 @@
+# Nixpacks build config (used by Railway and other Nixpacks-compatible PaaS).
+# Pins Python and installs the project as a package so the `freepik-checker-bot`
+# console script is available on PATH.
+
+providers = ["python"]
+
+[variables]
+NIXPACKS_PYTHON_VERSION = "3.12"
+
+[phases.install]
+cmds = [
+  "python -m pip install --upgrade pip",
+  "pip install .",
+]
+
+[start]
+cmd = "freepik-checker-bot"

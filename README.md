@@ -60,12 +60,64 @@ freepik-checker-bot
 
 Buka chat dengan bot Anda di Telegram, ketik `/start`, lalu coba `/check <api_key>`.
 
-### 4. (Opsional) Deploy
+### 4. Deploy permanen
 
-Bot ini berjalan via long-polling, jadi tidak butuh URL publik. Beberapa pilihan:
+Bot ini pakai Telegram long-polling, jadi tidak butuh public URL.
 
-- **VPS / Docker**: jalankan `freepik-checker-bot` di tmux/systemd.
-- **Railway / Fly.io / Render**: set env var `TELEGRAM_BOT_TOKEN`, jalankan command yang sama.
+#### Opsi A — Railway (paling cepat, auto-deploy dari GitHub)
+
+Repo sudah berisi `railway.toml`, `nixpacks.toml`, dan `Procfile`, jadi tinggal:
+
+1. Daftar/login di https://railway.com.
+2. Klik **New Project** → **Deploy from GitHub repo** → pilih `freepik-checker-bot`. Railway otomatis mendeteksi config.
+3. Buka tab **Variables** di service, tambahkan:
+   - `TELEGRAM_BOT_TOKEN` = token dari @BotFather (wajib).
+   - (opsional) `ALLOWED_USER_IDS`, `HTTP_TIMEOUT`, `LOG_LEVEL`.
+4. Tab **Settings** → **Networking**: **tidak perlu** generate domain (bot ini worker, bukan web server).
+5. Klik **Deploy**. Cek tab **Deployments** → **View Logs**, harus muncul:
+   ```
+   freepik_checker_bot.bot: Bot start. Mode: public.
+   apscheduler.scheduler: Scheduler started
+   telegram.ext.Application: Application started
+   ```
+6. Setiap push baru ke `main` akan otomatis deploy ulang. Bot tetap hidup 24/7.
+
+> Catatan: pastikan **hanya satu instance** bot yang berjalan untuk satu token. Kalau Anda set replicas > 1, Telegram hanya mengirim setiap update ke satu instance, dan instance lain akan idle/error.
+
+#### Opsi B — Docker (VPS / server sendiri)
+
+```bash
+docker build -t freepik-bot .
+docker run -d --name freepik-bot --restart=unless-stopped \
+  -e TELEGRAM_BOT_TOKEN=YOUR_TOKEN_HERE \
+  freepik-bot
+```
+
+#### Opsi C — systemd di VPS Ubuntu
+
+```ini
+# /etc/systemd/system/freepik-checker-bot.service
+[Unit]
+Description=Freepik API Key Checker Telegram Bot
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ubuntu/freepik-checker-bot
+EnvironmentFile=/home/ubuntu/freepik-checker-bot/.env
+ExecStart=/home/ubuntu/freepik-checker-bot/.venv/bin/freepik-checker-bot
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now freepik-checker-bot
+sudo systemctl status freepik-checker-bot
+```
 
 ## Konfigurasi
 
