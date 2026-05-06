@@ -1,10 +1,13 @@
-# Freepik API Key Checker — Telegram Bot
+# Freepik API Key Checker & Generator — Telegram Bot
 
 Bot Telegram untuk **mengecek apakah Freepik API key aktif atau tidak**, lengkap dengan
 informasi **limit** dan **persentase** pemakaian (jika tersedia di response Freepik).
+Selain itu, bot juga bisa **generate API key baru** secara otomatis menggunakan
+browser automation (Playwright).
 
 ## Fitur
 
+### Cek API Key
 - `/check <api_key>` — cek 1 key
 - `/check k1 k2 k3` — cek beberapa key sekaligus
 - Upload file `.txt` (1 key per baris) — cek bulk (default maks 50 key per file)
@@ -12,6 +15,14 @@ informasi **limit** dan **persentase** pemakaian (jika tersedia di response Free
 - Output: status (AKTIF / TIDAK AKTIF / KUOTA HABIS / FORBIDDEN), limit, sisa, **persentase terpakai & sisa**
 - API key di-mask di output (`abcd…wxyz`) supaya aman dipakai di grup
 - Opsional: batasi user yang bisa pakai bot via `ALLOWED_USER_IDS`
+
+### Generate API Key (baru!)
+- `/generate` — wizard interaktif (bot tanya email → password)
+- `/generate email password` — langsung generate via Google login
+- `/generate email password email` — generate via email login
+- Bot login ke Freepik/Magnific menggunakan Playwright (headless browser)
+- Otomatis navigasi ke dashboard → generate API key → kirim ke user
+- Kredensial **tidak disimpan** — hanya dipakai untuk sesi login itu saja
 
 ## Bagaimana cara cek key & limit?
 
@@ -51,6 +62,8 @@ cd freepik-checker-bot
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
+python -m playwright install chromium
+python -m playwright install-deps
 
 cp .env.example .env
 # Edit .env, isi TELEGRAM_BOT_TOKEN
@@ -58,7 +71,8 @@ cp .env.example .env
 freepik-checker-bot
 ```
 
-Buka chat dengan bot Anda di Telegram, ketik `/start`, lalu coba `/check <api_key>`.
+Buka chat dengan bot Anda di Telegram, ketik `/start`, lalu coba `/check <api_key>`
+atau `/generate` untuk generate API key baru.
 
 ### 4. Deploy permanen
 
@@ -143,6 +157,9 @@ pytest -q
 - Bot **tidak** menyimpan, melakukan log, atau meneruskan API key Anda. Key hanya
   dipakai sekali untuk request ke `api.freepik.com`, lalu dibuang.
 - Semua respons ke user menampilkan key dalam bentuk **mask** (4 char depan + 4 char belakang).
+- Untuk fitur `/generate`, kredensial (email & password) **tidak disimpan** di mana pun.
+  Hanya dipakai untuk satu kali sesi login via Playwright, lalu dibuang. Password message
+  di Telegram otomatis dihapus oleh bot.
 - Untuk pemakaian di grup, set `ALLOWED_USER_IDS` agar hanya user terpercaya yang bisa pakai.
 
 ## Lisensi

@@ -23,6 +23,7 @@ from telegram.ext import (
 
 from .config import Settings, load_settings
 from .freepik import CheckResult, check_key, format_result, mask_key
+from .keygen import KeygenStatus, LoginMethod, generate_api_key
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +31,11 @@ _KEY_LINE_RE = re.compile(r"[A-Za-z0-9_\-]{16,}")
 _MAX_BULK_KEYS = 50
 _MAX_FILE_BYTES = 256 * 1024  # 256 KiB
 
+# State untuk conversation /generate
+_GENERATE_PENDING: dict[int, dict[str, str]] = {}
+
 START_TEXT = (
-    "*Freepik API Key Checker*\n\n"
+    "*Freepik API Key Checker & Generator*\n\n"
     "Bot ini mengecek apakah API key Freepik *aktif* dan menampilkan informasi *limit* "
     "serta *persentase* pemakaian (jika tersedia di response).\n\n"
     "*Cara pakai:*\n"
@@ -39,8 +43,9 @@ START_TEXT = (
     "• `/check k1 k2 k3` — cek beberapa key sekaligus\n"
     "• Kirim file `.txt` (1 key per baris) — cek bulk (maks "
     f"{_MAX_BULK_KEYS} key per file)\n"
+    "• `/generate` — generate API key baru dari akun Freepik/Magnific\n"
     "• `/help` — bantuan\n\n"
-    "_Privacy: bot tidak menyimpan key Anda. Key di-mask saat dikirim balik._"
+    "_Privacy: bot tidak menyimpan key atau kredensial Anda._"
 )
 
 HELP_TEXT = START_TEXT
@@ -239,6 +244,141 @@ async def text_fallback_handler(update: Update, context: ContextTypes.DEFAULT_TY
     await _send_long_markdown(update.message, text_out)
 
 
+async def generate_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handler /generate — mulai proses generate API key."""
+    settings: Settings = context.application.bot_data["settings"]
+    user_id = update.effective_user.id if update.effective_user else None
+    if not _is_authorized(settings, user_id):
+        await update.message.reply_text("Maaf, Anda tidak diizinkan menggunakan bot ini.")
+        return
+
+    args = context.args or []
+    if len(args) >= 2:
+        # /generate email password [method]
+        email = args[0]
+        password = args[1]
+        method_str = args[2] if len(args) > 2 else "google"
+        method = LoginMethod.EMAIL if method_str.lower() == "email" else LoginMethod.GOOGLE
+        await _do_generate(update, email, password, method)
+    elif len(args) == 1:
+        # /generate email — ask for password next
+        if user_id is not None:
+            _GENERATE_PENDING[user_id] = {"email": args[0], "step": "password"}
+        await update.message.reply_text(
+            "Kirim *password* Anda (pesan akan dihapus setelah dibaca untuk keamanan).",
+            parse_mode=ParseMode.MARKDOWN,
+        )
+    else:
+        # /generate — ask for email
+        if user_id is not None:
+            _GENERATE_PENDING[user_id] = {"step": "email"}
+        await update.message.reply_text(
+            "*Generate Freepik API Key*\n\n"
+            "Kirim *email* akun Freepik/Magnific Anda.\n"
+            "Atau pakai format:\n"
+            "`/generate email password`\n"
+            "`/generate email password google`\n"
+            "`/generate email password email`\n\n"
+            "⚠️ _Kredensial tidak disimpan dan hanya dipakai untuk sesi login ini._",
+            parse_mode=ParseMode.MARKDOWN,
+        )
+
+
+async def generate_conversation_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle pesan lanjutan untuk flow /generate (email/password step)."""
+    user_id = update.effective_user.id if update.effective_user else None
+    if user_id is None or user_id not in _GENERATE_PENDING:
+        return
+
+    settings: Settings = context.application.bot_data["settings"]
+    if not _is_authorized(settings, user_id):
+        return
+
+    state = _GENERATE_PENDING[user_id]
+    text = (update.message.text or "").strip()
+    if not text:
+        return
+
+    step = state.get("step")
+    if step == "email":
+        state["email"] = text
+        state["step"] = "password"
+        await update.message.reply_text(
+            "Kirim *password* Anda.\n"
+            "_Pesan akan dihapus setelah dibaca untuk keamanan._",
+            parse_mode=ParseMode.MARKDOWN,
+        )
+    elif step == "password":
+        password = text
+        # Delete the password message for security
+        with contextlib.suppress(Exception):
+            await update.message.delete()
+
+        email = state.get("email", "")
+        del _GENERATE_PENDING[user_id]
+
+        # Ask for method
+        state_method = state.get("method")
+        method = LoginMethod.GOOGLE if not state_method else LoginMethod(state_method)
+        await _do_generate(update, email, password, method)
+    elif step == "method":
+        method_str = text.lower()
+        method = LoginMethod.EMAIL if method_str == "email" else LoginMethod.GOOGLE
+        email = state.get("email", "")
+        password = state.get("password", "")
+        del _GENERATE_PENDING[user_id]
+        await _do_generate(update, email, password, method)
+
+
+def _format_keygen_status(status: KeygenStatus) -> str:
+    return {
+        KeygenStatus.SUCCESS: "\U0001f7e2 BERHASIL",
+        KeygenStatus.LOGIN_FAILED: "\U0001f534 LOGIN GAGAL",
+        KeygenStatus.CAPTCHA_BLOCKED: "\U0001f6ab CAPTCHA",
+        KeygenStatus.GENERATE_FAILED: "\U0001f7e1 GAGAL GENERATE",
+        KeygenStatus.TIMEOUT: "\u23f0 TIMEOUT",
+        KeygenStatus.ERROR: "\u26a0\ufe0f ERROR",
+    }.get(status, "UNKNOWN")
+
+
+async def _do_generate(update: Update, email: str, password: str, method: LoginMethod) -> None:
+    """Execute API key generation."""
+    status_msg = await update.effective_message.reply_text(
+        "\u23f3 Memulai proses generate API key...\n"
+        "Ini bisa memakan waktu 30-60 detik.\n"
+        f"Login method: *{method.value}*",
+        parse_mode=ParseMode.MARKDOWN,
+    )
+
+    result = await generate_api_key(email, password, method, headless=True)
+
+    status_label = _format_keygen_status(result.status)
+    lines: list[str] = [f"*Generate API Key*\n\n{status_label}"]
+
+    if result.api_key:
+        lines.append(f"\nAPI Key:\n`{result.api_key}`")
+        lines.append("\n_Salin key di atas dan simpan dengan aman._")
+    if result.message:
+        lines.append(f"\n_{result.message}_")
+
+    with contextlib.suppress(Exception):
+        await status_msg.delete()
+
+    await update.effective_message.reply_text(
+        "\n".join(lines),
+        parse_mode=ParseMode.MARKDOWN,
+    )
+
+
+async def _generate_or_fallback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Route private-chat text to generate flow or text fallback."""
+    user_id = update.effective_user.id if update.effective_user else None
+    if user_id is not None and user_id in _GENERATE_PENDING:
+        await generate_conversation_handler(update, context)
+    else:
+        await text_fallback_handler(update, context)
+
+
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     logger.exception("Unhandled error: %s", context.error)
     if isinstance(update, Update) and update.effective_message:
@@ -252,8 +392,22 @@ def build_application(settings: Settings) -> Application:
     app.add_handler(CommandHandler("start", start_handler))
     app.add_handler(CommandHandler("help", help_handler))
     app.add_handler(CommandHandler("check", check_command_handler))
+    app.add_handler(CommandHandler("generate", generate_handler))
     app.add_handler(MessageHandler(filters.Document.ALL, document_handler))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_fallback_handler))
+    # Register generate conversation handler before text fallback
+    app.add_handler(
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE,
+            _generate_or_fallback,
+        )
+    )
+    # Keep text fallback for group chats
+    app.add_handler(
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND & ~filters.ChatType.PRIVATE,
+            text_fallback_handler,
+        )
+    )
     app.add_error_handler(error_handler)
     return app
 
