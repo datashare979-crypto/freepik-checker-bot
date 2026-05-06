@@ -11,6 +11,8 @@ NIXPACKS_PYTHON_VERSION = "3.12"
 cmds = [
   "python -m pip install --upgrade pip",
   "pip install .",
+  "python -m playwright install chromium",
+  "python -m playwright install-deps",
 ]
 
 [start]
